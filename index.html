@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101916">
+  <title>OpenGeoTag — Ad-free field photos</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: #101916;
+      color: #f3f7f4;
+      font-synthesis: none;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 22px 16px 40px;
+    }
+
+    h1 { margin: 0; font-size: 1.65rem; }
+    p { line-height: 1.5; }
+
+    .intro, .privacy, .status, .details {
+      color: #c4d2ca;
+    }
+
+    .intro { margin: 6px 0 18px; }
+
+    .preview {
+      width: 100%;
+      max-height: 62vh;
+      background: #050807;
+      border-radius: 14px;
+      object-fit: contain;
+    }
+
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin: 14px 0;
+    }
+
+    button {
+      min-height: 48px;
+      padding: 10px 14px;
+      border: 1px solid #547264;
+      border-radius: 10px;
+      background: #20372d;
+      color: inherit;
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    button.primary {
+      grid-column: 1 / -1;
+      border-color: #9bd5ac;
+      background: #b7efc7;
+      color: #102218;
+    }
+
+    button:disabled {
+      opacity: .48;
+      cursor: not-allowed;
+    }
+
+    .status, .details, .privacy {
+      padding: 12px 14px;
+      border: 1px solid #2f4439;
+      border-radius: 10px;
+      background: #17231d;
+      overflow-wrap: anywhere;
+    }
+
+    .status { margin: 0 0 10px; }
+    .details { margin: 0 0 10px; }
+    .details p { margin: 4px 0; }
+    .privacy { font-size: .9rem; }
+    .privacy strong { color: #f3f7f4; }
+
+    label {
+      display: block;
+      margin: 14px 0 6px;
+      font-weight: 600;
+    }
+
+    input {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px;
+      border: 1px solid #547264;
+      border-radius: 8px;
+      background: #17231d;
+      color: inherit;
+      font: inherit;
+    }
+
+    .map-attribution { font-size: .8rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>OpenGeoTag</h1>
+    <p class="intro">Ad-free field photos with a clear location and time stamp.</p>
+  </header>
+
+  <video id="preview" class="preview" autoplay playsinline muted aria-label="Live camera preview"></video>
+
+  <div class="controls">
+    <button id="start-camera" type="button">Start rear camera</button>
+    <button id="get-location" type="button">Get location</button>
+    <button id="take-photo" class="primary" type="button" disabled>Take and save photo</button>
+  </div>
+
+  <p id="status" class="status" role="status" aria-live="polite">Start the camera and get a location to begin.</p>
+
+  <section class="details" aria-label="Current location details">
+    <p><strong>Address:</strong> <span id="address">Not loaded</span></p>
+    <p><strong>Coordinates:</strong> <span id="coordinates">Not loaded</span></p>
+    <p><strong>GPS accuracy:</strong> <span id="accuracy">Not loaded</span></p>
+  </section>
+
+  <label for="note">Optional note on the photo</label>
+  <input id="note" type="text" maxlength="100" placeholder="For example: College field visit">
+
+  <p class="privacy">
+    <strong>Privacy:</strong> Photos are created and saved on this device; this page does not upload them.
+    To show the address and map, it requests location-based information from OpenStreetMap services.
+    Those requests reveal the location to those services. GPS and camera need a secure connection
+    (HTTPS) or localhost. OpenStreetMap map data © OpenStreetMap contributors.
+  </p>
+
+  <canvas id="output" hidden></canvas>
+
+  <script>
+    const video = document.querySelector("#preview");
+    const startCameraButton = document.querySelector("#start-camera");
+    const locationButton = document.querySelector("#get-location");
+    const takePhotoButton = document.querySelector("#take-photo");
+    const statusText = document.querySelector("#status");
+    const addressText = document.querySelector("#address");
+    const coordinatesText = document.querySelector("#coordinates");
+    const accuracyText = document.querySelector("#accuracy");
+    const noteInput = document.querySelector("#note");
+    const canvas = document.querySelector("#output");
+    const context = canvas.getContext("2d");
+
+    let cameraStream = null;
+    let currentPosition = null;
+    let mapTile = null;
+
+    function setStatus(message) {
+      statusText.textContent = message;
+    }
+
+    function updateCaptureButton() {
+      takePhotoButton.disabled = !cameraStream || !currentPosition || video.readyState < 2;
+    }
+
+    async function startCamera() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setStatus("This browser cannot access the camera. Open the page over HTTPS on a supported browser.");
+        return;
+      }
+
+      startCameraButton.disabled = true;
+      setStatus("Requesting camera permission…");
+      try {
+        if (cameraStream) {
+          cameraStream.getTracks().forEach(track => track.stop());
+        }
+        cameraStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: "environment" },
+            width: { ideal: 3840 },
+            height: { ideal: 2160 }
+          },
+          audio: false
+        });
+        video.srcObject = cameraStream;
+        await video.play();
+        setStatus("Camera ready. Get a location before taking a photo.");
+      } catch (error) {
+        cameraStream = null;
+        setStatus(`Could not start the camera: ${error.message}`);
+      } finally {
+        startCameraButton.disabled = false;
+        updateCaptureButton();
+      }
+    }
+
+    function tileForCoordinates(latitude, longitude, zoom) {
+      const count = 2 ** zoom;
+      const latitudeRadians = latitude * Math.PI / 180;
+      const x = (longitude + 180) / 360 * count;
+      const y = (1 - Math.asinh(Math.tan(latitudeRadians)) / Math.PI) / 2 * count;
+      return {
+        x: Math.floor(x),
+        y: Math.floor(y),
+        markerX: (x - Math.floor(x)) * 256,
+        markerY: (y - Math.floor(y)) * 256
+      };
+    }
+
+    async function fetchWithTimeout(url, timeoutMs = 10000) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { signal: controller.signal });
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    function loadMapTile(latitude, longitude) {
+      return new Promise((resolve, reject) => {
+        const zoom = 16;
+        const tile = tileForCoordinates(latitude, longitude, zoom);
+        const image = new Image();
+        image.crossOrigin = "anonymous";
+        const timeout = setTimeout(() => {
+          image.src = "";
+          reject(new Error("The map preview timed out."));
+        }, 10000);
+        image.onload = () => {
+          clearTimeout(timeout);
+          resolve({ image, markerX: tile.markerX, markerY: tile.markerY });
+        };
+        image.onerror = () => {
+          clearTimeout(timeout);
+          reject(new Error("The map preview could not be loaded."));
+        };
+        image.src = `https://tile.openstreetmap.org/${zoom}/${tile.x}/${tile.y}.png`;
+      });
+    }
+
+    async function getLocation() {
+      if (!navigator.geolocation) {
+        setStatus("Location is not available in this browser.");
+        return;
+      }
+
+      locationButton.disabled = true;
+      setStatus("Waiting for a high-accuracy GPS reading…");
+      try {
+        const position = await new Promise((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(resolve, reject, {
+            enableHighAccuracy: true,
+            maximumAge: 0,
+            timeout: 25000
+          });
+        });
+        currentPosition = position;
+        const { latitude, longitude, accuracy } = position.coords;
+        coordinatesText.textContent = `${latitude.toFixed(6)}°, ${longitude.toFixed(6)}°`;
+        accuracyText.textContent = `±${Math.round(accuracy)} m`;
+        addressText.textContent = "Looking up address…";
+        mapTile = null;
+        updateCaptureButton();
+        setStatus(`GPS ready (about ±${Math.round(accuracy)} m). Loading address and map…`);
+
+        const query = new URLSearchParams({
+          format: "jsonv2",
+          lat: latitude,
+          lon: longitude,
+          zoom: "18"
+        });
+        const issues = [];
+        try {
+          const response = await fetchWithTimeout(`https://nominatim.openstreetmap.org/reverse?${query}`);
+          if (!response.ok) throw new Error(`Address service returned ${response.status}.`);
+          const result = await response.json();
+          addressText.textContent = result.display_name || "Address unavailable";
+        } catch (error) {
+          addressText.textContent = "Address unavailable";
+          issues.push(`address lookup failed: ${error.message}`);
+        }
+
+        try {
+          mapTile = await loadMapTile(latitude, longitude);
+        } catch (error) {
+          mapTile = null;
+          issues.push("map preview unavailable");
+        }
+
+        if (accuracy > 50) {
+          issues.push(`GPS accuracy is about ±${Math.round(accuracy)} m; consider waiting for a better reading`);
+        }
+        setStatus(issues.length
+          ? `GPS is ready. ${issues.join("; ")}.`
+          : "Location ready. Check the GPS accuracy before using this as proof.");
+      } catch (error) {
+        currentPosition = null;
+        mapTile = null;
+        coordinatesText.textContent = "Not loaded";
+        accuracyText.textContent = "Not loaded";
+        addressText.textContent = "Not loaded";
+        const message = error.code === 1
+          ? "Location permission was denied. Allow location access in your browser settings."
+          : error.code === 2
+            ? "The device could not determine a location. Try moving somewhere with a clearer GPS signal."
+            : error.code === 3
+              ? "GPS timed out. Try again outdoors or near a window."
+              : `Could not get location: ${error.message}`;
+        setStatus(message);
+      } finally {
+        locationButton.disabled = false;
+        updateCaptureButton();
+      }
+    }
+
+    function roundedRect(ctx, x, y, width, height, radius) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, width, height, radius);
+    }
+
+    function wrapText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
+      const words = text.split(/\s+/);
+      const lines = [];
+      let line = "";
+      let truncated = false;
+      for (const word of words) {
+        const candidate = line ? `${line} ${word}` : word;
+        if (ctx.measureText(candidate).width > maxWidth && line) {
+          lines.push(line);
+          line = word;
+          if (lines.length === maxLines) {
+            truncated = true;
+            break;
+          }
+        } else {
+          line = candidate;
+        }
+      }
+      if (line && lines.length < maxLines) lines.push(line);
+      if (truncated && lines.length) {
+        let lastLine = lines[lines.length - 1];
+        while (lastLine && ctx.measureText(`${lastLine}…`).width > maxWidth) {
+          lastLine = lastLine.slice(0, -1);
+        }
+        lines[lines.length - 1] = `${lastLine}…`;
+      }
+      lines.forEach((value, index) => ctx.fillText(value, x, y + index * lineHeight, maxWidth));
+    }
+
+    function drawMap(ctx, x, y, size, scale) {
+      ctx.save();
+      roundedRect(ctx, x, y, size, size, 8 * scale);
+      ctx.clip();
+      ctx.fillStyle = "#31443a";
+      ctx.fillRect(x, y, size, size);
+      if (mapTile) {
+        ctx.drawImage(mapTile.image, x, y, size, size);
+        const markerX = x + mapTile.markerX / 256 * size;
+        const markerY = y + mapTile.markerY / 256 * size;
+        ctx.fillStyle = "#e53e4e";
+        ctx.beginPath();
+        ctx.arc(markerX, markerY, 8 * scale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2 * scale;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = "#f3f7f4";
+        ctx.font = `600 ${12 * scale}px system-ui`;
+        ctx.textAlign = "center";
+        ctx.fillText("Map unavailable", x + size / 2, y + size / 2);
+        ctx.textAlign = "left";
+      }
+      ctx.restore();
+      ctx.fillStyle = "#fff";
+      ctx.font = `500 ${9 * scale}px system-ui`;
+      ctx.fillText("© OpenStreetMap", x + 5 * scale, y + size - 5 * scale);
+    }
+
+    function drawStamp() {
+      const { width, height } = canvas;
+      const scale = Math.max(1, width / 1280);
+      const padding = 12 * scale;
+      const cardHeight = Math.max(height * 0.19, 170 * scale);
+      const cardWidth = width * 0.94;
+      const cardX = (width - cardWidth) / 2;
+      const cardY = height - cardHeight - height * 0.025;
+      const mapSize = cardHeight - padding * 2 - 14 * scale;
+      const mapX = cardX + padding;
+      const mapY = cardY + padding;
+      const textX = mapX + mapSize + padding;
+      const textWidth = cardX + cardWidth - padding - textX;
+      const { latitude, longitude, accuracy } = currentPosition.coords;
+      const capturedAt = new Date();
+      const time = capturedAt.toLocaleString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        timeZoneName: "short"
+      });
+      const address = addressText.textContent === "Looking up address…"
+        ? "Address unavailable"
+        : addressText.textContent;
+      const note = noteInput.value.trim();
+
+      context.fillStyle = "rgba(12, 15, 14, 0.82)";
+      roundedRect(context, cardX, cardY, cardWidth, cardHeight, 12 * scale);
+      context.fill();
+      drawMap(context, mapX, mapY, mapSize, scale);
+
+      context.fillStyle = "#fff";
+      context.textAlign = "left";
+      context.font = `600 ${18 * scale}px system-ui`;
+      wrapText(context, address, textX, cardY + padding + 20 * scale, textWidth, 23 * scale, 2);
+      context.font = `400 ${13 * scale}px system-ui`;
+      const detailsY = cardY + padding + 70 * scale;
+      context.fillText(`${latitude.toFixed(6)}°, ${longitude.toFixed(6)}°  ·  ±${Math.round(accuracy)} m`, textX, detailsY, textWidth);
+      context.fillText(time, textX, detailsY + 22 * scale, textWidth);
+      context.fillText(note || "Location captured on device", textX, detailsY + 44 * scale, textWidth);
+    }
+
+    async function takePhoto() {
+      if (!cameraStream || !currentPosition || video.videoWidth === 0) {
+        setStatus("Start the camera and get a location before taking a photo.");
+        return;
+      }
+
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      drawStamp();
+
+      try {
+        const blob = await new Promise((resolve, reject) => {
+          canvas.toBlob(result => result ? resolve(result) : reject(new Error("Could not create the JPG.")), "image/jpeg", 0.94);
+        });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `OpenGeoTag-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setStatus("Photo saved. It was created on this device and was not uploaded.");
+      } catch (error) {
+        setStatus(`Could not save the photo: ${error.message}`);
+      }
+    }
+
+    startCameraButton.addEventListener("click", startCamera);
+    locationButton.addEventListener("click", getLocation);
+    takePhotoButton.addEventListener("click", takePhoto);
+    video.addEventListener("loadeddata", updateCaptureButton);
+  </script>
+</body>
+</html>
