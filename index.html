@@ -58,6 +58,26 @@
       cursor: pointer;
     }
 
+    .location-link {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 48px;
+      padding: 10px 14px;
+      border: 1px solid #547264;
+      border-radius: 10px;
+      background: #20372d;
+      color: inherit;
+      font-weight: 650;
+      text-align: center;
+      text-decoration: none;
+    }
+
+    .location-link[aria-disabled="true"] {
+      opacity: .48;
+      pointer-events: none;
+    }
+
     button.primary {
       grid-column: 1 / -1;
       border-color: #9bd5ac;
@@ -115,16 +135,19 @@
   <div class="controls">
     <button id="start-camera" type="button">Start rear camera</button>
     <button id="get-location" type="button">Get location</button>
+    <a id="open-maps" class="location-link" href="#" target="_blank" rel="noopener noreferrer" aria-disabled="true" tabindex="-1">Open in Google Maps</a>
     <button id="take-photo" class="primary" type="button" disabled>Take and save photo</button>
   </div>
 
   <p id="status" class="status" role="status" aria-live="polite">Start the camera and get a location to begin.</p>
 
   <section class="details" aria-label="Current location details">
-    <p><strong>Address:</strong> <span id="address">Not loaded</span></p>
     <p><strong>Coordinates:</strong> <span id="coordinates">Not loaded</span></p>
     <p><strong>GPS accuracy:</strong> <span id="accuracy">Not loaded</span></p>
   </section>
+
+  <label for="place-name">Place name on photo (edit if needed)</label>
+  <input id="place-name" type="text" maxlength="160" placeholder="Get a location to look up a place name">
 
   <label for="note">Optional note on the photo</label>
   <input id="note" type="text" maxlength="100" placeholder="For example: College field visit">
@@ -132,7 +155,8 @@
   <p class="privacy">
     <strong>Privacy:</strong> Photos are created and saved on this device; this page does not upload them.
     To show the address and map, it requests location-based information from OpenStreetMap services.
-    Those requests reveal the location to those services. GPS and camera need a secure connection
+    Those requests reveal the location to those services. Opening Google Maps sends the coordinates to Google.
+    GPS and camera need a secure connection
     (HTTPS) or localhost. OpenStreetMap map data © OpenStreetMap contributors.
   </p>
 
@@ -143,10 +167,11 @@
     const startCameraButton = document.querySelector("#start-camera");
     const locationButton = document.querySelector("#get-location");
     const takePhotoButton = document.querySelector("#take-photo");
+    const openMapsLink = document.querySelector("#open-maps");
     const statusText = document.querySelector("#status");
-    const addressText = document.querySelector("#address");
     const coordinatesText = document.querySelector("#coordinates");
     const accuracyText = document.querySelector("#accuracy");
+    const placeNameInput = document.querySelector("#place-name");
     const noteInput = document.querySelector("#note");
     const canvas = document.querySelector("#output");
     const context = canvas.getContext("2d");
@@ -161,6 +186,23 @@
 
     function updateCaptureButton() {
       takePhotoButton.disabled = !cameraStream || !currentPosition || video.readyState < 2;
+    }
+
+    function updateMapsLink(position) {
+      if (!position) {
+        openMapsLink.removeAttribute("href");
+        openMapsLink.setAttribute("aria-disabled", "true");
+        openMapsLink.tabIndex = -1;
+        return;
+      }
+
+      const { latitude, longitude } = position.coords;
+      const mapsUrl = new URL("https://www.google.com/maps/search/");
+      mapsUrl.searchParams.set("api", "1");
+      mapsUrl.searchParams.set("query", `${latitude},${longitude}`);
+      openMapsLink.href = mapsUrl.toString();
+      openMapsLink.setAttribute("aria-disabled", "false");
+      openMapsLink.tabIndex = 0;
     }
 
     async function startCamera() {
@@ -260,7 +302,8 @@
         const { latitude, longitude, accuracy } = position.coords;
         coordinatesText.textContent = `${latitude.toFixed(6)}°, ${longitude.toFixed(6)}°`;
         accuracyText.textContent = `±${Math.round(accuracy)} m`;
-        addressText.textContent = "Looking up address…";
+        placeNameInput.value = "";
+        updateMapsLink(position);
         mapTile = null;
         updateCaptureButton();
         setStatus(`GPS ready (about ±${Math.round(accuracy)} m). Loading address and map…`);
@@ -276,9 +319,10 @@
           const response = await fetchWithTimeout(`https://nominatim.openstreetmap.org/reverse?${query}`);
           if (!response.ok) throw new Error(`Address service returned ${response.status}.`);
           const result = await response.json();
-          addressText.textContent = result.display_name || "Address unavailable";
+          placeNameInput.value = result.display_name || "";
+          if (!placeNameInput.value) issues.push("place name unavailable");
         } catch (error) {
-          addressText.textContent = "Address unavailable";
+          placeNameInput.value = "";
           issues.push(`address lookup failed: ${error.message}`);
         }
 
@@ -300,7 +344,8 @@
         mapTile = null;
         coordinatesText.textContent = "Not loaded";
         accuracyText.textContent = "Not loaded";
-        addressText.textContent = "Not loaded";
+        placeNameInput.value = "";
+        updateMapsLink(null);
         const message = error.code === 1
           ? "Location permission was denied. Allow location access in your browser settings."
           : error.code === 2
@@ -383,7 +428,7 @@
       const { width, height } = canvas;
       const scale = Math.max(1, width / 1280);
       const padding = 12 * scale;
-      const cardHeight = Math.max(height * 0.19, 170 * scale);
+      const cardHeight = Math.max(height * 0.22, 200 * scale);
       const cardWidth = width * 0.94;
       const cardX = (width - cardWidth) / 2;
       const cardY = height - cardHeight - height * 0.025;
@@ -403,9 +448,7 @@
         second: "2-digit",
         timeZoneName: "short"
       });
-      const address = addressText.textContent === "Looking up address…"
-        ? "Address unavailable"
-        : addressText.textContent;
+      const placeName = placeNameInput.value.trim() || "Place name unavailable";
       const note = noteInput.value.trim();
 
       context.fillStyle = "rgba(12, 15, 14, 0.82)";
@@ -415,13 +458,13 @@
 
       context.fillStyle = "#fff";
       context.textAlign = "left";
-      context.font = `600 ${18 * scale}px system-ui`;
-      wrapText(context, address, textX, cardY + padding + 20 * scale, textWidth, 23 * scale, 2);
-      context.font = `400 ${13 * scale}px system-ui`;
-      const detailsY = cardY + padding + 70 * scale;
+      context.font = `600 ${24 * scale}px system-ui`;
+      wrapText(context, placeName, textX, cardY + padding + 28 * scale, textWidth, 30 * scale, 2);
+      context.font = `400 ${18 * scale}px system-ui`;
+      const detailsY = cardY + padding + 82 * scale;
       context.fillText(`${latitude.toFixed(6)}°, ${longitude.toFixed(6)}°  ·  ±${Math.round(accuracy)} m`, textX, detailsY, textWidth);
-      context.fillText(time, textX, detailsY + 22 * scale, textWidth);
-      context.fillText(note || "Location captured on device", textX, detailsY + 44 * scale, textWidth);
+      context.fillText(time, textX, detailsY + 28 * scale, textWidth);
+      context.fillText(note || "Location captured on device", textX, detailsY + 56 * scale, textWidth);
     }
 
     async function takePhoto() {
